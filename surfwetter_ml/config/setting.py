@@ -68,23 +68,38 @@ class TargetSettings(SubscriptableBaseModel):
 
 class SiteSettings(SubscriptableBaseModel):
     name: str
-    """Name of prediction site"""
+    """Short name of prediction site"""
 
     desc: str
     """Long name or description of site"""
 
-    lon: float | list[float]
+    lon: float
     """Longitude of prediction site"""
 
-    lat: float | list[float]
+    lat: float
     """Latitude of prediction site"""
 
     eawag: str = ""
     """Name of lake in eawag lake simulations"""
 
 
+class DiffSettings(SubscriptableBaseModel):
+    name: str
+    """Short name of differences"""
+
+    desc: str
+    """Long name or differences"""
+
+    lon: list[float]
+    """List of longitudes of differences"""
+
+    lat: list[float]
+    """List of latitude of differences"""
+
+
 class ForecastSettings(SubscriptableBaseModel):
     sites: list[SiteSettings]
+    differences: list[DiffSettings]
     targets: list[TargetSettings]
 
 
