@@ -134,23 +134,32 @@ def get_latest_init(model: Literal["ICON1", "ICON2"]) -> dt.datetime:
 @click.command()
 @click.option("--model", "-m", default="ICON1")
 @click.option("--init", "-i", default=dt.datetime.now(tz=dt.UTC).replace(hour=0, minute=0, second=0, microsecond=0).strftime(CONFIG.dtfmt))
-def process_forecast(model: Literal["ICON1", "ICON2"], init: str):
+@click.option("--param", "-p", default="all")
+def cli(model: Literal["ICON1", "ICON2"], init: str, param: str) -> None:
     if init == "latest":
         init_time = get_latest_init(model)
     else:
         init_time = dt.datetime.strptime(init, CONFIG.dtfmt)
 
-    for param in CONFIG.nwp.parameters:
-        # Skip files which are already available
-        store_dir = Path(CONFIG.data, init_time.strftime(CONFIG.dtfmt))
-        full_path = Path(store_dir, f"{model}-{init_time.strftime(CONFIG.dtfmt)}-{param}.nc")
-        if Path.is_file(full_path):
-            logger.warning("File %s already dowloaded, skipping!", full_path)
-            continue
-        da = load_forecast(model, param, init_time)
-        ds = da_to_ds(da, param)
-        write_forecast(ds, model, param, init_time)
+    # If all parameters should be processed, call processing function with individual parameters
+    if param == "all":
+        for parameter in CONFIG.nwp.parameters:
+            process_forecast(model, init_time, parameter)
+    else:  # Else, pass parameter requested directly
+        process_forecast(model, init_time, param)
+
+
+def process_forecast(model: Literal["ICON1", "ICON2"], init_time: str, param: str) -> None:
+    # Skip files which are already available
+    store_dir = Path(CONFIG.data, init_time.strftime(CONFIG.dtfmt))
+    full_path = Path(store_dir, f"{model}-{init_time.strftime(CONFIG.dtfmt)}-{param}.nc")
+    if Path.is_file(full_path):
+        logger.warning("File %s already dowloaded, skipping!", full_path)
+        return
+    da = load_forecast(model, param, init_time)
+    ds = da_to_ds(da, param)
+    write_forecast(ds, model, param, init_time)
 
 
 if __name__ == "__main__":
-    process_forecast()
+    cli()
