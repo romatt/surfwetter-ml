@@ -16,6 +16,7 @@ import os
 import re
 from ftplib import FTP
 from pathlib import Path
+from time import sleep
 
 import click
 import numpy as np
@@ -25,6 +26,7 @@ import requests
 import xarray as xr
 
 from surfwetter_ml import CONFIG
+from surfwetter_ml.config.setting import DiffSettings
 from surfwetter_ml.config.setting import SiteSettings
 from surfwetter_ml.config.setting import TargetSettings
 from surfwetter_ml.plot import plot_ICON1
@@ -38,6 +40,19 @@ logger = logging.getLogger(__name__)
 @click.option("--init_icon1", "-i1")
 @click.option("--init_icon2", "-i2")
 def predict(init_icon1: str | None = None, init_icon2: str | None = None):
+    """Make predictions for latest forecast (if argumenst are None) or specific model initializations
+
+    TODO: When ICON-CH2-EPS becomes available later, no new forecast will be generated as the forecast files are already
+    present. However, a longer forecast window could be achieved! Need to check if the init_time for ICON-CH1 and ICON-CH2
+    are identical and if not, have some way or re-generating forecast when the ICON-CH2 forecast finally arrived!
+
+    Parameters
+    ----------
+    init_icon1 : str | None, optional
+        Model initialization for ICON-CH1, by default None
+    init_icon2 : str | None, optional
+        Model initialization for ICON-CH2, by default None
+    """
     if init_icon1 is None:
         # Load the latest fully available ICON1 & ICON2 forecast
         init_icon1, init_icon2 = lookup_latest_forecast()
@@ -45,55 +60,81 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     # Perform pre-processing steps
     pre_process_forecast(init_icon1, init_icon2)
 
-    # Iterate over forecasting sizes
-    for site in CONFIG.forecast.sites:
-        for target in CONFIG.forecast.targets:
+    # Iterate over forecast parameters
+    for target in CONFIG.forecast.targets:
+        # Load target data
+        icon1_fcst = xr.open_dataset(Path(CONFIG.data, init_icon1, f"ICON1-{init_icon1}-{target.parameter}.nc"))
+        icon2_fcst = xr.open_dataset(Path(CONFIG.data, init_icon2, f"ICON2-{init_icon2}-{target.parameter}.nc"))
 
-            # Compute PMSL only for pressure difference locations
-            if target.parameter == "PMSL" and "QFF" not in site.name:
-                continue
+        # De-aggregate forecast if needed
+        if target.accumulated:
+            icon1_fcst = icon1_fcst.diff(dim="valid_time", label="lower")
+            icon2_fcst = icon2_fcst.diff(dim="valid_time", label="lower")
 
-            # Do not process other parameters for pressure difference locations
-            if "QFF" in site.name and target.parameter != "PMSL":
-                continue
+        # Define file name and check if forecast has already been processed
+        file_name = f"{init_icon1}-{target.parameter}.json"
+        if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+            logging.warning("Prediction %s already exists", target.parameter)
+            continue
 
-            # Define file name and check if forecast has already been processed
-            file_name = f"{site.name}-{init_icon1}-{target.parameter}.json"
-            if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
-                logging.warning("Prediction %s for %s already exists", target.parameter, site.name)
-                continue
+        # Process first forecast sites, then forecast differences
+        for sites in [CONFIG.forecast.sites, CONFIG.forecast.differences]:
+            target_fcst_sites = []
+            for site in sites:
+                # Compute PMSL only for pressure difference locations
+                if target.parameter == "PMSL" and "QFF" not in site.name:
+                    continue
 
-            logging.info("Extracting %s predictions for %s", target.parameter, site.name)
-            icon1_fcst = xr.open_dataset(Path(CONFIG.data, init_icon1, f"ICON1-{init_icon1}-{target.parameter}.nc"))
-            icon2_fcst = xr.open_dataset(Path(CONFIG.data, init_icon2, f"ICON2-{init_icon2}-{target.parameter}.nc"))
+                # Do not process other parameters for pressure difference locations
+                if "QFF" in site.name and target.parameter != "PMSL":
+                    continue
 
-            # De-aggregate forecast if needed
-            if target.accumulated:
-                icon1_fcst = icon1_fcst.diff(dim="valid_time", label="lower")
-                icon2_fcst = icon2_fcst.diff(dim="valid_time", label="lower")
+                logging.info("Extracting %s predictions for %s", target.parameter, site.name)
 
-            # Compute statistics
-            icon1_quant = compute_quantiles(icon1_fcst, site, target)
-            icon2_quant = compute_quantiles(icon2_fcst, site, target)
+                # Compute statistics
+                icon1_quant = compute_quantiles(icon1_fcst, site, target)
+                icon2_quant = compute_quantiles(icon2_fcst, site, target)
 
-            # Combine short and mid-term forecast
-            forecast = combine_forecasts(icon1_quant, icon2_quant)
+                # Combine short and mid-term forecast
+                forecast = combine_forecasts(icon1_quant, icon2_quant)
 
-            # Add metadata to forecast
-            forecast = add_metadata(forecast, site, target)
+                # Add metadata to forecast
+                forecast = add_metadata(forecast, target)
 
-            # Set timezone to Zurich
-            forecast = set_timezone(forecast, "valid_time")
+                # Set timezone to Zurich
+                forecast = set_timezone(forecast, "valid_time")
 
-            # Upload forecast to FTP server
-            upload_forecast(forecast.copy(deep=True), file_name)
+                # Append forecast to list
+                target_fcst_sites.append(forecast)
 
-        # Load lake forecast only when a lake is defined and if variable forecast exists
-        if site.eawag and 'forecast' in locals():
-            lake_forecast = load_lake_forecast(site.eawag, forecast.valid_time)
-            upload_forecast(lake_forecast, f"{site.name}-{init_icon1}-laketemp.json")
+            if len(target_fcst_sites) > 0:  # Concatenate all forecasts for this parameter
+                target_fcst = xr.concat(target_fcst_sites, pd.Index([site.name for site in sites], name="site"))
+                upload_forecast(target_fcst.copy(deep=True), file_name)  # Upload forecast to FTP server
 
-    # Generate plots
+    # Load lake forecast only if the object `forecast` exists in local space
+    file_name = f"{init_icon1}-laketemp.json"
+    if "forecast" in locals() and not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+        lake_fcsts = [site.eawag for site in CONFIG.forecast.sites]
+        lake_fcsts = list(set(lake_fcsts))  # Only keep one entry per lake
+        lake_fcsts = [lake for lake in lake_fcsts if len(lake) > 0]  # Remove empty entry
+        lake_fcst_list = []
+        for lake in lake_fcsts:
+            lake_forecast = load_lake_forecast(lake, forecast.valid_time)
+            lake_fcst_list.append(lake_forecast)
+        lake_fcst = xr.concat(lake_fcst_list, pd.Index(lake_fcsts, name="lake"))
+        upload_forecast(lake_fcst, file_name)
+
+    # Generate aggregated wind forecast
+    file_name = "DAILY_WIND.json"
+    if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+        daily_forecast = aggregate_wind(init_icon1)
+        # Save daily forecast to disk and upload
+        daily_forecast.to_json(Path(CONFIG.data, init_icon1, file_name))
+        upload_file(init_icon1, file_name)
+    else:
+        logging.warning("File %s already exists", file_name)
+
+    # Generate plots last as this takes longest
     logging.info("Plot forecast")
     locations = [cfg.location for cfg in CONFIG.plot]
     for location in locations:
@@ -104,48 +145,46 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
         plot_ICON1(init_icon1, location)
         upload_file(init_icon1, file_name)
 
-    # Generate aggregated wind forecast
-    daily_forecast = pd.DataFrame()
-    for site in CONFIG.forecast.sites:
-        if "QFF" in site.name:  # Don't attempt to compute daily winds for QFF locations
-            continue
-        daily_forecast = pd.concat([daily_forecast, aggregate_wind(site.name, init_icon1)], axis=1)
 
-    # Save daily forecast to disk
-    file_name = "DAILY_WIND.json"
-    daily_forecast.to_json(Path(CONFIG.data, init_icon1, file_name))
-    upload_file(init_icon1, file_name)
+def aggregate_wind(init: str) -> pd.DataFrame:
 
-
-def aggregate_wind(site: str, init: str) -> pd.DataFrame:
-
-    with Path.open(Path(CONFIG.data, init, f"{site}-{init}-VMAX_10M.json")) as f:
+    with Path.open(Path(CONFIG.data, init, f"{init}-VMAX_10M.json")) as f:
         vmax = json.load(f)
 
-    with Path.open(Path(CONFIG.data, init, f"{site}-{init}-WIND_DIR.json")) as f:
+    with Path.open(Path(CONFIG.data, init, f"{init}-WIND_DIR.json")) as f:
         direction = json.load(f)
 
-    vmax_quants = pd.DataFrame(
-        np.transpose(np.array(vmax["data"])), index=vmax["coords"]["valid_time"]["data"], columns=vmax["coords"]["quantile"]["data"]
-    )
-    vmax_quants.index = pd.to_datetime(vmax_quants.index)
-    dir_quants = pd.DataFrame(
-        np.transpose(np.array(direction["data"])),
-        index=direction["coords"]["valid_time"]["data"],
-        columns=direction["coords"]["quantile"]["data"],
-    )
-    dir_quants.index = pd.to_datetime(dir_quants.index)
+    data_list = []
+    for ind, site in enumerate(vmax["coords"]["site"]["data"]):
+        # if we don't pass a list as columns, fucking pandas complains about the index being set to 0.5 for some unbeliavile stupid reason
+        vmax_q50 = pd.DataFrame(
+            data=np.transpose(np.array(vmax["data"][ind][1])),
+            index=pd.to_datetime(vmax["coords"]["valid_time"]["data"]),
+            columns=[vmax["coords"]["quantile"]["data"][1]],
+        )
+        dir_q50 = pd.DataFrame(
+            data=np.transpose(np.array(direction["data"][ind])),
+            index=pd.to_datetime(direction["coords"]["valid_time"]["data"]),
+            columns=direction["coords"]["quantile"]["data"],
+        )
+        mean_q50 = vmax_q50.rolling(dt.timedelta(hours=3), center=True).mean().round(1)  # Compute 3-hour rolling mean
 
-    # Drop hours during the night from DF
-    vmax_quants = vmax_quants.drop(vmax_quants.index[(vmax_quants.index.hour < 7) | (vmax_quants.index.hour > 18)])
-    dir_quants = dir_quants.drop(dir_quants.index[(dir_quants.index.hour < 7) | (dir_quants.index.hour > 18)])
+        # Drop hours during the night from DF
+        vmax_q50 = vmax_q50.drop(vmax_q50.index[(vmax_q50.index.hour < 7) | (vmax_q50.index.hour > 18)])
+        mean_q50 = mean_q50.drop(mean_q50.index[(mean_q50.index.hour < 7) | (mean_q50.index.hour > 18)])
+        dir_q50 = dir_q50.drop(dir_q50.index[(dir_q50.index.hour < 7) | (dir_q50.index.hour > 18)])
 
-    # Get maximum per day
-    idx = vmax_quants.groupby(vmax_quants.index.day)[0.5].agg(["idxmax"]).stack()
+        # Get maxima per day
+        idx_max = vmax_q50.groupby(vmax_q50.index.day)[0.5].agg(["idxmax"]).stack()
+        idx_mean = mean_q50.groupby(mean_q50.index.day)[0.5].agg(["idxmax"]).stack()
 
-    # Combine speed and direction and get max value per day
-    wind = pd.DataFrame({f"{site}-vmax": vmax_quants.loc[idx][0.5], f"{site}-dir": dir_quants.loc[idx][0.5]})
-    return wind.resample("1D").max()  # Get max each day
+        # Combine speed and direction and get max value per day
+        maximum = pd.DataFrame({f"{site}-vmax": vmax_q50.loc[idx_max][0.5], f"{site}-vmax-dir": dir_q50.loc[idx_max][0.5]})
+        mean = pd.DataFrame({f"{site}-mean": mean_q50.loc[idx_mean][0.5], f"{site}-mean-dir": dir_q50.loc[idx_mean][0.5]})
+        maximum = maximum.resample("1D").max()  # Get max each day
+        mean = mean.resample("1D").max()  # Get max each day
+        data_list.append(pd.concat([maximum, mean], axis=1))
+    return pd.concat(data_list, axis=1)
 
 
 def pre_process_forecast(init_icon1: str, init_icon2: str) -> None:
@@ -207,15 +246,13 @@ def combine_forecasts(icon1: xr.DataArray, icon2: xr.DataArray) -> xr.DataArray:
     return xr.concat([icon1.sel(valid_time=icon1_valid[:-3]), overlap_da, icon2.sel(valid_time=icon2_select)], dim="valid_time")
 
 
-def add_metadata(forecast: xr.DataArray, site: SiteSettings, target: TargetSettings) -> xr.DataArray:
+def add_metadata(forecast: xr.DataArray, target: TargetSettings) -> xr.DataArray:
     """Add meta data to xarray
 
     Parameters
     ----------
     forecast : xr.DataArray
         The forecast
-    site : SiteSettings
-        The site settings
     target : TargetSettings
         The target settings
 
@@ -226,9 +263,6 @@ def add_metadata(forecast: xr.DataArray, site: SiteSettings, target: TargetSetti
     """
     forecast.attrs["unit"] = target.unit
     forecast.attrs["description"] = target.description
-    forecast.attrs["name"] = site.desc
-    forecast.attrs["lon"] = site.lon
-    forecast.attrs["lat"] = site.lat
     return forecast
 
 
@@ -258,7 +292,7 @@ def upload_forecast(forecast: xr.DataArray, file_name: str) -> None:
     forecast_bytes.seek(0)
 
     # Store files also locally
-    with Path.open(Path(CONFIG.data, file_name.split("-")[1], file_name), "w") as f:
+    with Path.open(Path(CONFIG.data, file_name.split("-", maxsplit=1)[0], file_name), "w") as f:
         f.write(forecast_json)
 
     date_str = re.search("[0-9]{10}-", file_name)
@@ -335,15 +369,15 @@ def match_files(model: str, files: list) -> bool:
         return False
 
 
-def compute_quantiles(data: xr.Dataset, site: SiteSettings, target: TargetSettings) -> xr.DataArray:
+def compute_quantiles(data: xr.Dataset, site: SiteSettings | DiffSettings, target: TargetSettings) -> xr.DataArray:
     """Extract parameter at required station and compute quantiles from forecast ensemble
 
     Parameters
     ----------
     data : xr.Dataset
         Model forecast ensemble
-    site : SiteSettings
-        Site settings with `lon` and `lat` attributes
+    site : SiteSettings or DiffSettings
+        Settings with `lon` and `lat` attributes
     target : TargetSettings
         Target settings with information about quantiles to compute
 
@@ -393,10 +427,17 @@ def load_lake_forecast(lake: str, dates: xr.DataArray) -> xr.Dataset:
     start_date = (dates_utc[0] - dt.timedelta(hours=3)).strftime("%Y%m%d%H%M")
     end_date = (dates_utc[-1] + dt.timedelta(hours=3)).strftime("%Y%m%d%H%M")
 
-    # Load lake forecast
-    get_url = f"https://alplakes-api.eawag.ch/simulations/1d/point/simstrat/{lake}/{start_date}/{end_date}/1?variables=T"
-    response = requests.get(get_url, timeout=10)
-    response_dict = json.loads(response.content)
+    # Load lake forecast, try 3 times
+    for wait in range(3):
+        get_url = f"https://alplakes-api.eawag.ch/simulations/1d/point/simstrat/{lake}/{start_date}/{end_date}/1?variables=T"
+        logger.info("Requesting %s", get_url)
+        response = requests.get(get_url, timeout=10)
+        logger.info("Request stats %s", response.status_code)
+        response_dict = json.loads(response.content)
+        if response.status_code == 200:
+            break
+        else:
+            sleep(wait + 1)
 
     # Convert to dataframe
     df = pd.DataFrame(
@@ -412,9 +453,10 @@ def load_lake_forecast(lake: str, dates: xr.DataArray) -> xr.Dataset:
     df_large = pd.DataFrame({"valid_time": dates_range}).set_index("valid_time")
     df_filled = df_large.join(df)
     df_filled.interpolate(method="linear", inplace=True)
+    df_rounded = df_filled.round(1)
 
     # Select only matching valid times from ICON forecast
-    df_final = df_filled.loc[dates_utc[0]:]
+    df_final = df_rounded.loc[dates_utc[0] :]
 
     # Convert from dict to xarray
     ds = df_final.to_xarray()
