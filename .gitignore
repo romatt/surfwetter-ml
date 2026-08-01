@@ -75,3 +75,6 @@ docs/_build
 
 # Library settings
 config.yaml
+
+# Ignore logs
+.log
