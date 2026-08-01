@@ -8,6 +8,7 @@ For each parameter, a defined number of quantiles is extracted from the full mod
 Wind data is pre-processed and accumulated field de-aggregated.
 """
 
+import copy
 import datetime as dt
 import io
 import json
@@ -167,12 +168,20 @@ def aggregate_wind(init: str) -> pd.DataFrame:
             index=pd.to_datetime(direction["coords"]["valid_time"]["data"]),
             columns=direction["coords"]["quantile"]["data"],
         )
-        mean_q50 = vmax_q50.rolling(dt.timedelta(hours=3), center=True).mean().round(1)  # Compute 3-hour rolling mean
+
+        vmax_na = copy.deepcopy(vmax_q50)
+        vmax_na.loc[vmax_na.index[(vmax_na.index.hour < 7) | (vmax_na.index.hour > 18)]] = np.nan
+        dir_na = copy.deepcopy(dir_q50)
+        dir_na.loc[dir_na.index[(dir_na.index.hour < 7) | (dir_na.index.hour > 18)]] = np.nan
+        mean_q50 = vmax_na.rolling(dt.timedelta(hours=3), center=True).mean().round(1)  # Compute 3-hour rolling mean
+        mean_dir_q50 = dir_na.rolling(dt.timedelta(hours=3), center=True).mean().round(1)  # Compute 3-hour rolling mean
+        # mean_wrong_q50 = vmax_q50.rolling(dt.timedelta(hours=3), center=True).mean().round(1)  # Compute 3-hour rolling mean
 
         # Drop hours during the night from DF
         vmax_q50 = vmax_q50.drop(vmax_q50.index[(vmax_q50.index.hour < 7) | (vmax_q50.index.hour > 18)])
-        mean_q50 = mean_q50.drop(mean_q50.index[(mean_q50.index.hour < 7) | (mean_q50.index.hour > 18)])
         dir_q50 = dir_q50.drop(dir_q50.index[(dir_q50.index.hour < 7) | (dir_q50.index.hour > 18)])
+        mean_q50 = mean_q50.drop(mean_q50.index[(mean_q50.index.hour < 7) | (mean_q50.index.hour > 18)])
+        mean_dir_q50 = mean_dir_q50.drop(mean_dir_q50.index[(mean_dir_q50.index.hour < 7) | (mean_dir_q50.index.hour > 18)])
 
         # Get maxima per day
         idx_max = vmax_q50.groupby(vmax_q50.index.day)[0.5].agg(["idxmax"]).stack()
@@ -180,7 +189,7 @@ def aggregate_wind(init: str) -> pd.DataFrame:
 
         # Combine speed and direction and get max value per day
         maximum = pd.DataFrame({f"{site}-vmax": vmax_q50.loc[idx_max][0.5], f"{site}-vmax-dir": dir_q50.loc[idx_max][0.5]})
-        mean = pd.DataFrame({f"{site}-mean": mean_q50.loc[idx_mean][0.5], f"{site}-mean-dir": dir_q50.loc[idx_mean][0.5]})
+        mean = pd.DataFrame({f"{site}-mean": mean_q50.loc[idx_mean][0.5], f"{site}-mean-dir": mean_dir_q50.loc[idx_mean][0.5]})
         maximum = maximum.resample("1D").max()  # Get max each day
         mean = mean.resample("1D").max()  # Get max each day
         data_list.append(pd.concat([maximum, mean], axis=1))
