@@ -77,4 +77,4 @@ docs/_build
 config.yaml
 
 # Ignore logs
-.log
+*.log
