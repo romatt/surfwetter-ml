@@ -57,6 +57,82 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     # Perform pre-processing steps
     pre_process_forecast(init_icon1, init_icon2)
 
+    # Process forecast targets
+    valid_time = process_targets(init_icon1, init_icon2)
+
+    # Process lake forecast
+    process_lake_forecast(init_icon1, init_icon2, valid_time)
+
+    # Generate aggregated wind forecast
+    file_name = f"{init_icon1}-{init_icon2}-DAILY_WIND.json"
+    if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+        daily_forecast = aggregate_wind(init_icon1)
+        # Save daily forecast to disk and upload
+        daily_forecast.to_json(Path(CONFIG.data, init_icon1, file_name))
+        upload_file(Path(CONFIG.data, init_icon1), file_name, "DAILY_WIND.json")
+    else:
+        logging.warning("File %s already exists", file_name)
+
+    # Generate plots last as this takes longest
+    logging.info("Plot forecast")
+    locations = [cfg.location for cfg in CONFIG.plot]
+    for location in locations:
+        file_name = f"lake_{location}.webp"
+        if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+            logging.warning("Plot %s already exists", file_name)
+            continue
+        plot_ICON1(init_icon1, location)
+        upload_file(Path(CONFIG.data, init_icon1), file_name, file_name)
+
+
+def lookup_latest_forecast() -> tuple[str, str]:
+    """Find the latest fully downloaded forecasts for ICON1 & ICON2
+
+    Returns
+    -------
+    tuple[str, str]
+        Folder with forecasts
+    """
+
+    # List all folders in data directory
+    folders = os.listdir(CONFIG.data)
+
+    # Only keep folders that follow the pattern YYYYMMDDHH
+    pattern = re.compile("[0-9]{10}")
+    folders = [folder for folder in folders if pattern.match(folder)]
+    folders.sort(reverse=True)
+
+    # Check if all requried files are available
+    init_icon1 = ""
+    init_icon2 = ""
+    for folder in folders:
+        files = os.listdir(Path(CONFIG.data, folder))
+        if init_icon2 == "" and match_files("ICON2", files):
+            init_icon2 = folder
+        if init_icon1 == "" and match_files("ICON1", files):
+            init_icon1 = folder
+
+    logging.info("Latest forecasts ICON1: %s ICON2: %s", init_icon1, init_icon2)
+
+    return init_icon1, init_icon2
+
+
+def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
+    """Process and upload forecasts for targets
+
+    Parameters
+    ----------
+    init_icon1 : str
+        Latest ICON-CH1-EPS initialization
+    init_icon2 : str
+        Latest ICON-CH2-EPS initialization
+
+    Returns
+    -------
+    valid_time : xr.DataArray
+        Forecast valid time
+    """
+
     # Iterate over forecast parameters
     for target in CONFIG.forecast.targets:
 
@@ -109,40 +185,35 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
                 target_fcst = xr.concat(target_fcst_sites, pd.Index([site.name for site in sites], name="site"))
                 upload_save_da(target_fcst.copy(deep=True), file_name)  # Upload forecast to FTP server
 
+    # Return the valid time of the forecast
+    return forecast.valid_time
+
+
+def process_lake_forecast(init_icon1: str, init_icon2: str, valid_time: xr.DataArray) -> None:
+    """_summary_
+
+    Parameters
+    ----------
+    init_icon1 : str
+        Latest ICON-CH1-EPS initialization
+    init_icon2 : str
+        Latest ICON-CH2-EPS initialization
+    valid_time : xr.DataArray
+        Forecast valid time
+    """
+
     # Load lake forecast only if the object `forecast` exists in local space
     file_name = f"{init_icon1}-{init_icon2}-laketemp.json"
-    if "forecast" in locals() and not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+    if "valid_time" in locals() and not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
         lake_fcsts = [site.eawag for site in CONFIG.forecast.sites]
         lake_fcsts = list(set(lake_fcsts))  # Only keep one entry per lake
         lake_fcsts = [lake for lake in lake_fcsts if len(lake) > 0]  # Remove empty entry
         lake_fcst_list = []
         for lake in lake_fcsts:
-            lake_forecast = load_lake_forecast(lake, forecast.valid_time)
+            lake_forecast = load_lake_forecast(lake, valid_time)
             lake_fcst_list.append(lake_forecast)
         lake_fcst = xr.concat(lake_fcst_list, pd.Index(lake_fcsts, name="lake"))
         upload_save_da(lake_fcst.copy(deep=True), file_name)
-
-    # Generate aggregated wind forecast
-    file_name = f"{init_icon1}-{init_icon2}-DAILY_WIND.json"
-    if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
-        daily_forecast = aggregate_wind(init_icon1)
-        # Save daily forecast to disk and upload
-        daily_forecast.to_json(Path(CONFIG.data, init_icon1, file_name))
-        upload_file(Path(CONFIG.data, init_icon1), file_name, "DAILY_WIND.json")
-    else:
-        logging.warning("File %s already exists", file_name)
-
-    # Generate plots last as this takes longest
-    logging.info("Plot forecast")
-    locations = [cfg.location for cfg in CONFIG.plot]
-    for location in locations:
-        file_name = f"lake_{location}.webp"
-        if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
-            logging.warning("Plot %s already exists", file_name)
-            continue
-        plot_ICON1(init_icon1, location)
-        upload_file(Path(CONFIG.data, init_icon1), file_name, file_name)
-
 
 def aggregate_wind(init: str) -> pd.DataFrame:
 
@@ -321,38 +392,6 @@ def upload_file(folder: str, lname: str, rname: str) -> None:
     with Path.open(Path(folder, lname), "rb") as file:
         ftp_server.storbinary(f"STOR {rname}", file)
     ftp_server.quit()
-
-
-def lookup_latest_forecast() -> tuple[str, str]:
-    """Find the latest fully downloaded forecasts for ICON1 & ICON2
-
-    Returns
-    -------
-    tuple[str, str]
-        Folder with forecasts
-    """
-
-    # List all folders in data directory
-    folders = os.listdir(CONFIG.data)
-
-    # Only keep folders that follow the pattern YYYYMMDDHH
-    pattern = re.compile("[0-9]{10}")
-    folders = [folder for folder in folders if pattern.match(folder)]
-    folders.sort(reverse=True)
-
-    # Check if all requried files are available
-    init_icon1 = ""
-    init_icon2 = ""
-    for folder in folders:
-        files = os.listdir(Path(CONFIG.data, folder))
-        if init_icon2 == "" and match_files("ICON2", files):
-            init_icon2 = folder
-        if init_icon1 == "" and match_files("ICON1", files):
-            init_icon1 = folder
-
-    logging.info("Latest forecasts ICON1: %s ICON2: %s", init_icon1, init_icon2)
-
-    return init_icon1, init_icon2
 
 
 def match_files(model: str, files: list) -> bool:
