@@ -10,7 +10,6 @@ Wind data is pre-processed and accumulated field de-aggregated.
 
 import copy
 import datetime as dt
-import io
 import json
 import logging
 import os
@@ -61,7 +60,8 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     valid_time = process_targets(init_icon1, init_icon2)
 
     # Process lake forecast
-    process_lake_forecast(init_icon1, init_icon2, valid_time)
+    if valid_time:
+        process_lake_forecast(init_icon1, init_icon2, valid_time)
 
     # Generate aggregated wind forecast
     file_name = f"{init_icon1}-{init_icon2}-DAILY_WIND.json"
@@ -117,7 +117,7 @@ def lookup_latest_forecast() -> tuple[str, str]:
     return init_icon1, init_icon2
 
 
-def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
+def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray | None:
     """Process and upload forecasts for targets
 
     Parameters
@@ -129,7 +129,7 @@ def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
 
     Returns
     -------
-    valid_time : xr.DataArray
+    valid_time : xr.DataArray or None
         Forecast valid time
     """
 
@@ -185,8 +185,10 @@ def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
                 target_fcst = xr.concat(target_fcst_sites, pd.Index([site.name for site in sites], name="site"))
                 upload_save_da(target_fcst.copy(deep=True), file_name)  # Upload forecast to FTP server
 
-    # Return the valid time of the forecast
-    return forecast.valid_time
+    # Return the valid time of the forecast or None if forecast was already processed
+    if "forecast" in locals():
+        return forecast.valid_time
+    return None
 
 
 def process_lake_forecast(init_icon1: str, init_icon2: str, valid_time: xr.DataArray) -> None:
@@ -204,7 +206,7 @@ def process_lake_forecast(init_icon1: str, init_icon2: str, valid_time: xr.DataA
 
     # Load lake forecast only if the object `forecast` exists in local space
     file_name = f"{init_icon1}-{init_icon2}-laketemp.json"
-    if "valid_time" in locals() and not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+    if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
         lake_fcsts = [site.eawag for site in CONFIG.forecast.sites]
         lake_fcsts = list(set(lake_fcsts))  # Only keep one entry per lake
         lake_fcsts = [lake for lake in lake_fcsts if len(lake) > 0]  # Remove empty entry
