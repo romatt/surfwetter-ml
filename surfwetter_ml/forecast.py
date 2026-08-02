@@ -43,10 +43,6 @@ logger = logging.getLogger(__name__)
 def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     """Make predictions for latest forecast (if argumenst are None) or specific model initializations
 
-    TODO: When ICON-CH2-EPS becomes available later, no new forecast will be generated as the forecast files are already
-    present. However, a longer forecast window could be achieved! Need to check if the init_time for ICON-CH1 and ICON-CH2
-    are identical and if not, have some way or re-generating forecast when the ICON-CH2 forecast finally arrived!
-
     Parameters
     ----------
     init_icon1 : str | None, optional
@@ -63,6 +59,13 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
 
     # Iterate over forecast parameters
     for target in CONFIG.forecast.targets:
+
+        # Define file name and check if forecast has already been processed
+        file_name = f"{init_icon1}-{init_icon2}-{target.parameter}.json"
+        if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
+            logging.warning("Prediction %s already exists", target.parameter)
+            continue
+
         # Load target data
         icon1_fcst = xr.open_dataset(Path(CONFIG.data, init_icon1, f"ICON1-{init_icon1}-{target.parameter}.nc"))
         icon2_fcst = xr.open_dataset(Path(CONFIG.data, init_icon2, f"ICON2-{init_icon2}-{target.parameter}.nc"))
@@ -71,12 +74,6 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
         if target.accumulated:
             icon1_fcst = icon1_fcst.diff(dim="valid_time", label="lower")
             icon2_fcst = icon2_fcst.diff(dim="valid_time", label="lower")
-
-        # Define file name and check if forecast has already been processed
-        file_name = f"{init_icon1}-{target.parameter}.json"
-        if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
-            logging.warning("Prediction %s already exists", target.parameter)
-            continue
 
         # Process first forecast sites, then forecast differences
         for sites in [CONFIG.forecast.sites, CONFIG.forecast.differences]:
@@ -110,10 +107,10 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
 
             if len(target_fcst_sites) > 0:  # Concatenate all forecasts for this parameter
                 target_fcst = xr.concat(target_fcst_sites, pd.Index([site.name for site in sites], name="site"))
-                upload_forecast(target_fcst.copy(deep=True), file_name)  # Upload forecast to FTP server
+                upload_save_da(target_fcst.copy(deep=True), file_name)  # Upload forecast to FTP server
 
     # Load lake forecast only if the object `forecast` exists in local space
-    file_name = f"{init_icon1}-laketemp.json"
+    file_name = f"{init_icon1}-{init_icon2}-laketemp.json"
     if "forecast" in locals() and not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
         lake_fcsts = [site.eawag for site in CONFIG.forecast.sites]
         lake_fcsts = list(set(lake_fcsts))  # Only keep one entry per lake
@@ -123,15 +120,15 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
             lake_forecast = load_lake_forecast(lake, forecast.valid_time)
             lake_fcst_list.append(lake_forecast)
         lake_fcst = xr.concat(lake_fcst_list, pd.Index(lake_fcsts, name="lake"))
-        upload_forecast(lake_fcst, file_name)
+        upload_save_da(lake_fcst.copy(deep=True), file_name)
 
     # Generate aggregated wind forecast
-    file_name = "DAILY_WIND.json"
+    file_name = f"{init_icon1}-{init_icon2}-DAILY_WIND.json"
     if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
         daily_forecast = aggregate_wind(init_icon1)
         # Save daily forecast to disk and upload
         daily_forecast.to_json(Path(CONFIG.data, init_icon1, file_name))
-        upload_file(init_icon1, file_name)
+        upload_file(Path(CONFIG.data, init_icon1), file_name, "DAILY_WIND.json")
     else:
         logging.warning("File %s already exists", file_name)
 
@@ -144,7 +141,7 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
             logging.warning("Plot %s already exists", file_name)
             continue
         plot_ICON1(init_icon1, location)
-        upload_file(init_icon1, file_name)
+        upload_file(Path(CONFIG.data, init_icon1), file_name, file_name)
 
 
 def aggregate_wind(init: str) -> pd.DataFrame:
@@ -275,7 +272,7 @@ def add_metadata(forecast: xr.DataArray, target: TargetSettings) -> xr.DataArray
     return forecast
 
 
-def upload_forecast(forecast: xr.DataArray, file_name: str) -> None:
+def upload_save_da(forecast: xr.DataArray, file_name: str) -> None:
     """Convert forecast from xarray to JSON and upload bytes to FTP server. Additionally, store JSON file locally
 
     Parameters
@@ -286,40 +283,43 @@ def upload_forecast(forecast: xr.DataArray, file_name: str) -> None:
         Name of JSON file to generate
     """
 
-    logger.info("Uploading %s to FTP server...", file_name)
-
-    # Define time format
+    # Define time format format
     forecast["valid_time"] = forecast.valid_time.data.strftime("%Y-%m-%dT%H:%M:%S")
 
     # Convert forecast to JSON
     forecast_dict = forecast.to_dict()
     forecast_json = json.dumps(forecast_dict)
 
-    # Convert forecast to xml bytes
-    forecast_bytes = io.BytesIO()
-    forecast_bytes.write(forecast_json.encode())
-    forecast_bytes.seek(0)
-
-    # Store files also locally
+    # Store file locally
     with Path.open(Path(CONFIG.data, file_name.split("-", maxsplit=1)[0], file_name), "w") as f:
         f.write(forecast_json)
 
-    date_str = re.search("[0-9]{10}-", file_name)
-    remote_fn = file_name.replace(date_str[0], "")
+    # Define remote file name
+    rname = file_name
+    date_strings = re.findall("[0-9]{10}-", file_name)
+    for date_string in date_strings:
+        rname = rname.replace(date_string, "")
 
-    # Connect to server and upload forecast
-    ftp_server = FTP(CONFIG.ftp.host, CONFIG.ftp.user, CONFIG.ftp.password)
-    ftp_server.storbinary(f"STOR {remote_fn}", forecast_bytes)
-
-    # Close the Connection
-    ftp_server.quit()
+    upload_file(Path(CONFIG.data, file_name.split("-", maxsplit=1)[0]), file_name, rname)
 
 
-def upload_file(model_init: str, fname: str = "lake_lucerne.webp") -> None:
+def upload_file(folder: str, lname: str, rname: str) -> None:
+    """Upload file using FTP
+
+    Parameters
+    ----------
+    folder : str
+        Path to file
+    lname : str
+        Local file name
+    rname : str
+        Remote file name
+    """
     # Upload image
+    logger.info("Uploading %s as %s to FTP server", lname, rname)
     ftp_server = FTP(CONFIG.ftp.host, CONFIG.ftp.user, CONFIG.ftp.password)
-    with Path.open(Path(CONFIG.data, model_init, fname), "rb") as file:
-        ftp_server.storbinary(f"STOR {fname}", file)
+    with Path.open(Path(folder, lname), "rb") as file:
+        ftp_server.storbinary(f"STOR {rname}", file)
     ftp_server.quit()
 
 
