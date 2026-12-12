@@ -53,7 +53,7 @@ def load_forecast(model: Literal["ICON1", "ICON2"], param: str, init_time: dt.da
 
     # Combine times, remove unused attributes, and convert to dataset
     full_forecast = xr.concat(da_list, dim="lead_time")
-    del full_forecast.attrs["metadata"]
+    del full_forecast.attrs["message_b64"]
     del full_forecast.attrs["parameter"]
     del full_forecast.attrs["geography"]
     return full_forecast
@@ -125,7 +125,7 @@ def get_latest_init(model: Literal["ICON1", "ICON2"]) -> dt.datetime:
     try:
         _ = ogd_api.get_from_ogd(test_request[0])
         return test_init
-    except ValueError:
+    except IndexError:
         # When forecast is not available, return an init "freq" hours earlier
         logger.info("Forecast at %s not available yet!", test_init.strftime(CONFIG.dtfmt))
         return test_init - dt.timedelta(hours=CONFIG.nwp.models[model].freq)
@@ -149,7 +149,7 @@ def cli(model: Literal["ICON1", "ICON2"], init: str, param: str) -> None:
         process_forecast(model, init_time, param)
 
 
-def process_forecast(model: Literal["ICON1", "ICON2"], init_time: str, param: str) -> None:
+def process_forecast(model: Literal["ICON1", "ICON2"], init_time: dt.datetime, param: str) -> None:
     # Skip files which are already available
     store_dir = Path(CONFIG.data, init_time.strftime(CONFIG.dtfmt))
     full_path = Path(store_dir, f"{model}-{init_time.strftime(CONFIG.dtfmt)}-{param}.nc")
