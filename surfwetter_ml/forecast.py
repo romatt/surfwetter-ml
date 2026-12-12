@@ -31,6 +31,7 @@ from surfwetter_ml.config.setting import SiteSettings
 from surfwetter_ml.config.setting import TargetSettings
 from surfwetter_ml.plot import plot_ICON1
 from surfwetter_ml.util import set_timezone
+from surfwetter_ml.util import valid_time_da
 from surfwetter_ml.util import write_forecast
 
 logger = logging.getLogger(__name__)
@@ -60,13 +61,12 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     valid_time = process_targets(init_icon1, init_icon2)
 
     # Process lake forecast
-    if valid_time:
-        process_lake_forecast(init_icon1, init_icon2, valid_time)
+    process_lake_forecast(init_icon1, init_icon2, valid_time)
 
     # Generate aggregated wind forecast
     file_name = f"{init_icon1}-{init_icon2}-DAILY_WIND.json"
     if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
-        daily_forecast = aggregate_wind(init_icon1)
+        daily_forecast = aggregate_wind(init_icon1, init_icon2)
         # Save daily forecast to disk and upload
         daily_forecast.to_json(Path(CONFIG.data, init_icon1, file_name))
         upload_file(Path(CONFIG.data, init_icon1), file_name, "DAILY_WIND.json")
@@ -117,7 +117,7 @@ def lookup_latest_forecast() -> tuple[str, str]:
     return init_icon1, init_icon2
 
 
-def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray | None:
+def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
     """Process and upload forecasts for targets
 
     Parameters
@@ -129,13 +129,12 @@ def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray | None:
 
     Returns
     -------
-    valid_time : xr.DataArray or None
+    valid_time : xr.DataArray
         Forecast valid time
     """
 
     # Iterate over forecast parameters
     for target in CONFIG.forecast.targets:
-
         # Define file name and check if forecast has already been processed
         file_name = f"{init_icon1}-{init_icon2}-{target.parameter}.json"
         if Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
@@ -188,7 +187,9 @@ def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray | None:
     # Return the valid time of the forecast or None if forecast was already processed
     if "forecast" in locals():
         return forecast.valid_time
-    return None
+
+    # Load a forecast and derive the valid time
+    return valid_time_da(file_name)
 
 
 def process_lake_forecast(init_icon1: str, init_icon2: str, valid_time: xr.DataArray) -> None:
@@ -217,12 +218,13 @@ def process_lake_forecast(init_icon1: str, init_icon2: str, valid_time: xr.DataA
         lake_fcst = xr.concat(lake_fcst_list, pd.Index(lake_fcsts, name="lake"))
         upload_save_da(lake_fcst.copy(deep=True), file_name)
 
-def aggregate_wind(init: str) -> pd.DataFrame:
 
-    with Path.open(Path(CONFIG.data, init, f"{init}-VMAX_10M.json")) as f:
+def aggregate_wind(init_icon1: str, init_icon2: str) -> pd.DataFrame:
+
+    with Path.open(Path(CONFIG.data, init_icon1, f"{init_icon1}-{init_icon2}-VMAX_10M.json")) as f:
         vmax = json.load(f)
 
-    with Path.open(Path(CONFIG.data, init, f"{init}-WIND_DIR.json")) as f:
+    with Path.open(Path(CONFIG.data, init_icon1, f"{init_icon1}-{init_icon2}-WIND_DIR.json")) as f:
         direction = json.load(f)
 
     data_list = []
