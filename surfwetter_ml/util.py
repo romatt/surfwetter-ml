@@ -170,3 +170,16 @@ def set_timezone(ds: xr.Dataset | xr.DataArray, time_var: str, timezone: str = "
     time_lt = time_utc.tz_convert(pytz.timezone(timezone))
     ds[time_var] = time_lt
     return ds
+
+
+def valid_time_da(file_name: str) -> xr.DataArray:
+    with Path.open(Path(CONFIG.data, file_name.split("-", maxsplit=1)[0], file_name)) as f:
+        d = json.load(f)
+    valid_time_list = d["coords"]["valid_time"]["data"]
+    valid_time = pd.to_datetime(valid_time_list).tz_localize("Europe/Zurich")
+    da = xr.DataArray(
+        np.arange(len(valid_time)),
+        coords={"valid_time": valid_time},
+        dims="valid_time",
+    )
+    return da
