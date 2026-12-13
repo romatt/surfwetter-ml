@@ -129,6 +129,16 @@ class PlotSettings(SubscriptableBaseModel):
     line_thres: int
     """Line threshold for wind gust probabilities"""
 
+class GuruSettings(SubscriptableBaseModel):
+
+    url: str
+    """API URL"""
+
+    id: int
+    """Station ID"""
+
+    token: str
+    """API secret token"""
 
 class LibrarySettings(BaseModel):
     nwp: NWPSettings
@@ -151,3 +161,6 @@ class LibrarySettings(BaseModel):
 
     plot: list[PlotSettings]
     """Settings for plotting"""
+
+    guru: GuruSettings
+    """Settings for integration with wind guru"""
