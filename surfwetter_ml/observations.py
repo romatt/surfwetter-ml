@@ -6,6 +6,7 @@ import logging
 
 import numpy as np
 import pandas as pd
+from time import sleep
 import requests
 from requests import HTTPError
 
@@ -131,7 +132,7 @@ def load_historic_gre(year: int, week: int) -> None:
     # Save daily dataframes to disk
     for day in obs.index.day.unique():
         date = obs[obs.index.day == day].index[0].strftime("%Y%m%d")
-        obs[obs.index.day == day].to_parquet(f"{CONFIG.data}/observation/GRE/GRE_{date}.parquet")
+        obs[obs.index.day == day].to_parquet(f"{CONFIG.data}/target/GRE/GRE_{date}.parquet")
 
 
 def greifensee_loader():
@@ -139,3 +140,4 @@ def greifensee_loader():
     for year in years:
         for week in range(1, 53):
             load_historic_gre(year, week)
+            sleep(1)  # Avoid sending too many requests in short time to remote sever
