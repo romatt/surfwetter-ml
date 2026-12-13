@@ -3,10 +3,10 @@
 import datetime as dt
 import json
 import logging
+from time import sleep
 
 import numpy as np
 import pandas as pd
-from time import sleep
 import requests
 from requests import HTTPError
 
