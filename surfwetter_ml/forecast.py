@@ -12,6 +12,7 @@ import copy
 import datetime as dt
 import json
 import logging
+import math
 import os
 import re
 from ftplib import FTP
@@ -150,6 +151,10 @@ def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
             icon1_fcst = icon1_fcst.diff(dim="valid_time", label="lower")
             icon2_fcst = icon2_fcst.diff(dim="valid_time", label="lower")
 
+        # Set NA values for first valid_time of VMAX
+        if target.parameter == "VMAX_10M":
+            icon1_fcst = icon1_fcst.where(icon1_fcst.valid_time > icon1_fcst.valid_time[0], np.nan)
+
         # Process first forecast sites, then forecast differences
         for sites in [CONFIG.forecast.sites, CONFIG.forecast.differences]:
             target_fcst_sites = []
@@ -172,7 +177,7 @@ def process_targets(init_icon1: str, init_icon2: str) -> xr.DataArray:
                 forecast = combine_forecasts(icon1_quant, icon2_quant)
 
                 # Add metadata to forecast
-                forecast = add_metadata(forecast, target)
+                forecast = add_metadata(forecast, target, init_icon1, init_icon2)
 
                 # Set timezone to Zurich
                 forecast = set_timezone(forecast, "valid_time")
@@ -327,7 +332,7 @@ def combine_forecasts(icon1: xr.DataArray, icon2: xr.DataArray) -> xr.DataArray:
     return xr.concat([icon1.sel(valid_time=icon1_valid[:-3]), overlap_da, icon2.sel(valid_time=icon2_select)], dim="valid_time")
 
 
-def add_metadata(forecast: xr.DataArray, target: TargetSettings) -> xr.DataArray:
+def add_metadata(forecast: xr.DataArray, target: TargetSettings, init_icon1: str, init_icon2: str) -> xr.DataArray:
     """Add meta data to xarray
 
     Parameters
@@ -342,9 +347,22 @@ def add_metadata(forecast: xr.DataArray, target: TargetSettings) -> xr.DataArray
     xr.DataArray
         Updated xarray
     """
+    init_icon1_dt = dt.datetime.strptime(init_icon1, "%Y%m%d%H").astimezone(tz=dt.UTC)
+    init_icon2_dt = dt.datetime.strptime(init_icon2, "%Y%m%d%H").astimezone(tz=dt.UTC)
+    init_icon1_dt = init_icon1_dt.astimezone(tz=pytz.timezone("Europe/Zurich"))
+    init_icon2_dt = init_icon2_dt.astimezone(tz=pytz.timezone("Europe/Zurich"))
     forecast.attrs["unit"] = target.unit
     forecast.attrs["description"] = target.description
+    forecast.attrs["ICON-CH1-init"] = init_icon1_dt.strftime("%d.%m.%Y %H:%M")
+    forecast.attrs["ICON-CH2-init"] = init_icon2_dt.strftime("%d.%m.%Y %H:%M")
     return forecast
+
+
+def clean_list(val):
+    """Replace `np.nan` values with `null` so that JS can work with those values"""
+    if isinstance(val, list):
+        return [clean_list(x) for x in val]
+    return None if isinstance(val, float) and math.isnan(val) else val
 
 
 def upload_save_da(forecast: xr.DataArray, file_name: str) -> None:
@@ -363,6 +381,10 @@ def upload_save_da(forecast: xr.DataArray, file_name: str) -> None:
 
     # Convert forecast to JSON
     forecast_dict = forecast.to_dict()
+
+    # Replace NA values only for forecast data
+    if "data" in forecast_dict.keys():
+        forecast_dict["data"] = clean_list(forecast_dict["data"])
     forecast_json = json.dumps(forecast_dict)
 
     # Store file locally
