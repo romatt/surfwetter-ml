@@ -61,9 +61,6 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     # Process forecast targets
     valid_time = process_targets(init_icon1, init_icon2)
 
-    # Process lake forecast
-    process_lake_forecast(init_icon1, init_icon2, valid_time)
-
     # Generate aggregated wind forecast
     file_name = f"{init_icon1}-{init_icon2}-DAILY_WIND.json"
     if not Path.is_file(Path(CONFIG.data, init_icon1, file_name)):
@@ -74,8 +71,11 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
     else:
         logging.warning("File %s already exists", file_name)
 
+    # Process lake forecast
+    process_lake_forecast(init_icon1, init_icon2, valid_time)
+
     # Generate plots last as this takes longest
-    logging.info("Plot forecast")
+"""     logging.info("Plot forecast")
     locations = [cfg.location for cfg in CONFIG.plot]
     for location in locations:
         file_name = f"lake_{location}.webp"
@@ -83,7 +83,7 @@ def predict(init_icon1: str | None = None, init_icon2: str | None = None):
             logging.warning("Plot %s already exists", file_name)
             continue
         plot_ICON1(init_icon1, location)
-        upload_file(Path(CONFIG.data, init_icon1), file_name, file_name)
+        upload_file(Path(CONFIG.data, init_icon1), file_name, file_name) """
 
 
 def lookup_latest_forecast() -> tuple[str, str]:
